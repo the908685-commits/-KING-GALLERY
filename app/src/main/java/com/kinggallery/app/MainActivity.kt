@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -74,6 +75,7 @@ class MainActivity : ComponentActivity() {
 fun KingGalleryApp() {
     val context = LocalContext.current
     val folder = remember { File(context.filesDir, "gallery").apply { mkdirs() } }
+    val coversDir = remember { File(context.filesDir, "covers").apply { mkdirs() } }
     val prefs = remember { context.getSharedPreferences("king_gallery", 0) }
     var entries by remember { mutableStateOf(loadEntries(folder)) }
     var selected by remember { mutableStateOf("All") }
@@ -86,6 +88,8 @@ fun KingGalleryApp() {
     var renameTarget by remember { mutableStateOf<GalleryEntry?>(null) }
     var renameText by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
+    var coverTarget by remember { mutableStateOf<GalleryEntry?>(null) }
+    var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
     val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
 
     fun toggleFavorite(item: GalleryEntry) {
@@ -110,6 +114,19 @@ fun KingGalleryApp() {
         notice = if (imported > 0) "Imported $imported file(s)" else "No files imported"
     }
 
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = coverTarget
+        if (uri != null && target != null) {
+            try {
+                val destination = File(coversDir, target.file.name.hashCode().toString() + ".cover")
+                val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read image")
+                input.use { source -> destination.outputStream().use { output -> source.copyTo(output) } }
+                notice = "Custom cover saved"
+            } catch (_: Exception) { notice = "Could not save custom cover" }
+        }
+        coverTarget = null
+    }
+
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
             try {
@@ -117,6 +134,11 @@ fun KingGalleryApp() {
                 output.use { raw -> ZipOutputStream(raw).use { zip ->
                     folder.listFiles()?.filter { it.isFile }?.forEach { file ->
                         zip.putNextEntry(java.util.zip.ZipEntry(file.name))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    coversDir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                        zip.putNextEntry(java.util.zip.ZipEntry("covers/" + file.name))
                         file.inputStream().use { it.copyTo(zip) }
                         zip.closeEntry()
                     }
@@ -134,9 +156,10 @@ fun KingGalleryApp() {
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         val name = entry.name.substringAfterLast("/")
+                        val destinationFolder = if (entry.name.startsWith("covers/")) coversDir else folder
                         if (!entry.isDirectory && name.isNotBlank() && name != "." && name != ".." && !name.startsWith(".")) {
-                            val target = File(folder, name)
-                            if (target.canonicalFile.parentFile == folder.canonicalFile) {
+                            val target = File(destinationFolder, name)
+                            if (target.canonicalFile.parentFile == destinationFolder.canonicalFile) {
                                 val destination = if (target.exists()) File(folder, System.currentTimeMillis().toString() + "_" + name) else target
                                 destination.outputStream().use { zip.copyTo(it) }
                                 count++
@@ -263,10 +286,32 @@ fun KingGalleryApp() {
                             Text(manifestReport, color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (thumb == null) Text("No embedded preview image found. You can still open the content in Minecraft.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        if (item.file.extension.equals("png", true)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("CUSTOM COVER") }
+                                TextButton(onClick = { skinViewer = item }) { Text("3D SKIN VIEW") }
+                            }
+                        } else {
+                            TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("SET CUSTOM COVER") }
+                        }
                     }
                 },
                 confirmButton = { TextButton(onClick = { detail = null }) { Text("CLOSE") } },
                 dismissButton = { TextButton(onClick = { detail = null; openInMinecraft(context, item.file) { notice = it } }) { Text("OPEN IN GAME") } }
+            )
+        }
+
+        skinViewer?.let { item ->
+            AlertDialog(
+                onDismissRequest = { skinViewer = null },
+                title = { Text("3D Skin Viewer") },
+                text = {
+                    Column {
+                        AndroidView(factory = { SkinViewer(it, item.file) }, modifier = Modifier.fillMaxWidth().height(340.dp))
+                        Text("Drag left or right to rotate the skin model.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { skinViewer = null }) { Text("CLOSE") } }
             )
         }
 
@@ -335,6 +380,8 @@ private fun GalleryCard(
 
 private fun thumbnailFor(file: File, cacheDir: File): File? {
     if (!file.exists()) return null
+    val cover = File(File(file.parentFile?.parentFile, "covers"), file.name.hashCode().toString() + ".cover")
+    if (cover.exists() && cover.length() > 0) return cover
     if (file.extension.lowercase(Locale.ROOT) in listOf("png", "jpg", "jpeg", "webp")) return file
     val preferred = when (file.extension.lowercase(Locale.ROOT)) {
         "mcworld", "mctemplate" -> listOf("world_icon.png", "pack_icon.png", "icon.png", "world_icon.jpeg")
