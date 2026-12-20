@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,6 +47,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 private val Forest = Color(0xFF071B16)
 private val Panel = Color(0xFF102A22)
@@ -105,6 +109,46 @@ fun KingGalleryApp() {
         notice = if (imported > 0) "Imported $imported file(s)" else "No files imported"
     }
 
+    val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            try {
+                val output = context.contentResolver.openOutputStream(uri) ?: error("Cannot write backup")
+                output.use { raw -> ZipOutputStream(raw).use { zip ->
+                    folder.listFiles()?.filter { it.isFile }?.forEach { file ->
+                        zip.putNextEntry(java.util.zip.ZipEntry(file.name))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                } }
+                notice = "Backup created"
+            } catch (_: Exception) { notice = "Backup failed" }
+        }
+    }
+    val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            var count = 0
+            try {
+                val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read backup")
+                input.use { raw -> ZipInputStream(raw).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        val name = entry.name.substringAfterLast("/")
+                        if (!entry.isDirectory && name.isNotBlank() && name != "." && name != ".." && !name.startsWith(".")) {
+                            val target = File(folder, name)
+                            if (target.canonicalFile.parentFile == folder.canonicalFile) {
+                                val destination = if (target.exists()) File(folder, System.currentTimeMillis().toString() + "_" + name) else target
+                                destination.outputStream().use { zip.copyTo(it) }
+                                count++
+                            }
+                        }
+                        zip.closeEntry()
+                    }
+                } }
+                entries = loadEntries(folder)
+                notice = "Restored " + count + " file(s)"
+            } catch (_: Exception) { notice = "Restore failed: invalid ZIP" }
+        }
+    }
     val visible = entries.filter {
         (selected == "All" || it.category == selected) &&
         (!favoritesOnly || it.file.name in favorites) &&
@@ -121,6 +165,12 @@ fun KingGalleryApp() {
                         Text("MINECRAFT BEDROCK LIBRARY • OFFLINE", style = MaterialTheme.typography.labelSmall, color = Muted)
                     } },
                     actions = {
+                        IconButton(onClick = { backupPicker.launch("KING-GALLERY-backup.zip") }) {
+                            Icon(Icons.Default.Archive, "Backup", tint = Emerald)
+                        }
+                        IconButton(onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) {
+                            Icon(Icons.Default.Unarchive, "Restore", tint = Emerald)
+                        }
                         IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
                             Icon(if (favoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Favorites only", tint = Emerald)
                         }
