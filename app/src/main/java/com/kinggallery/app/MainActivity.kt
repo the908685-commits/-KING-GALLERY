@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -90,6 +91,8 @@ fun KingGalleryApp() {
     var notice by remember { mutableStateOf("") }
     var coverTarget by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
+    var skinEditorTarget by remember { mutableStateOf<File?>(null) }
+    var showNewSkinEditor by remember { mutableStateOf(false) }
     val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
 
     fun toggleFavorite(item: GalleryEntry) {
@@ -289,7 +292,7 @@ fun KingGalleryApp() {
                         if (item.file.extension.equals("png", true)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("CUSTOM COVER") }
-                                TextButton(onClick = { skinViewer = item }) { Text("3D SKIN VIEW") }
+                                TextButton(onClick = { skinViewer = item }) { Text("3D SKIN VIEW") }\n                                TextButton(onClick = { skinEditorTarget = item.file; detail = null }) { Text("EDIT SKIN") }
                             }
                         } else {
                             TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("SET CUSTOM COVER") }
@@ -298,6 +301,20 @@ fun KingGalleryApp() {
                 },
                 confirmButton = { TextButton(onClick = { detail = null }) { Text("CLOSE") } },
                 dismissButton = { TextButton(onClick = { detail = null; openInMinecraft(context, item.file) { notice = it } }) { Text("OPEN IN GAME") } }
+            )
+        }
+
+        if (showNewSkinEditor || skinEditorTarget != null) {
+            SkinEditorDialog(
+                initialFile = skinEditorTarget,
+                outputFolder = folder,
+                onDismiss = { showNewSkinEditor = false; skinEditorTarget = null },
+                onSaved = { saved ->
+                    entries = loadEntries(folder)
+                    notice = "Skin saved: ${saved.name}"
+                    showNewSkinEditor = false
+                    skinEditorTarget = null
+                }
             )
         }
 
