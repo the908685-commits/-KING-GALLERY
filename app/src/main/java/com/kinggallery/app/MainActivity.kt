@@ -279,7 +279,7 @@ private fun GalleryCard(
 
 private fun thumbnailFor(file: File, cacheDir: File): File? {
     if (!file.exists()) return null
-    if (file.extension.equals("png", ignoreCase = true)) return file
+    if (file.extension.lowercase(Locale.ROOT) in listOf("png", "jpg", "jpeg", "webp")) return file
     val preferred = when (file.extension.lowercase(Locale.ROOT)) {
         "mcworld", "mctemplate" -> listOf("world_icon.png", "pack_icon.png", "icon.png", "world_icon.jpeg")
         "mcaddon", "mcpack", "zip" -> listOf("pack_icon.png", "icon.png", "world_icon.png")
@@ -309,6 +309,7 @@ private fun categoryFor(name: String): String = when (name.substringAfterLast('.
     "mctemplate" -> "World Templates"
     "mcpack" -> "Resource Packs"
     "png" -> "Skins"
+    "jpg", "jpeg", "webp" -> "Screenshots"
     "zip" -> "Other"
     "mcstructure" -> "Worlds"
     "mcmeta" -> "Other"
