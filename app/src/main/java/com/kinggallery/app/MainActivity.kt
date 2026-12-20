@@ -302,13 +302,24 @@ fun KingGalleryApp() {
         }
 
         skinViewer?.let { item ->
+            val viewer = remember(item.file.absolutePath) { SkinViewer(context, item.file) }
+            var slimModel by remember(item.file.absolutePath) { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { skinViewer = null },
                 title = { Text("3D Skin Viewer") },
                 text = {
                     Column {
-                        AndroidView(factory = { SkinViewer(it, item.file) }, modifier = Modifier.fillMaxWidth().height(340.dp))
-                        Text("Drag left or right to rotate the skin model.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        AndroidView(factory = { viewer }, modifier = Modifier.fillMaxWidth().height(340.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { slimModel = false; viewer.setSlim(false) }) { Text(if (!slimModel) "✓ STEVE" else "STEVE") }
+                            TextButton(onClick = { slimModel = true; viewer.setSlim(true) }) { Text(if (slimModel) "✓ ALEX" else "ALEX") }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            TextButton(onClick = { viewer.zoomOut() }) { Text("− ZOOM") }
+                            TextButton(onClick = { viewer.resetView() }) { Text("RESET") }
+                            TextButton(onClick = { viewer.zoomIn() }) { Text("+ ZOOM") }
+                        }
+                        Text("Drag to rotate • Pinch with two fingers to zoom", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 },
                 confirmButton = { TextButton(onClick = { skinViewer = null }) { Text("CLOSE") } }
