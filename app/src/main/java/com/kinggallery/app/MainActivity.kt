@@ -14,6 +14,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -72,6 +75,7 @@ fun KingGalleryApp() {
     var favoritesOnly by remember { mutableStateOf(false) }
     var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
     var sortNewest by remember { mutableStateOf(true) }
+    var gridMode by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<GalleryEntry?>(null) }
     var renameTarget by remember { mutableStateOf<GalleryEntry?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -120,6 +124,7 @@ fun KingGalleryApp() {
                             Icon(if (favoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Favorites only", tint = Emerald)
                         }
                         IconButton(onClick = { sortNewest = !sortNewest }) { Icon(Icons.Default.Sort, "Change sorting", tint = Emerald) }
+                        IconButton(onClick = { gridMode = !gridMode }) { Icon(Icons.Default.GridView, "Grid or list", tint = Emerald) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest)
                 )
@@ -164,25 +169,22 @@ fun KingGalleryApp() {
                         }
                     }
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
-                        items(visible, key = { it.file.absolutePath }) { item ->
-                            GalleryCard(
-                                item = item,
-                                cacheDir = context.cacheDir,
-                                favorite = item.file.name in favorites,
-                                onDetails = { detail = item },
-                                onOpen = { openInMinecraft(context, item.file) { notice = it } },
-                                onFavorite = { toggleFavorite(item) },
-                                onRename = { renameTarget = item; renameText = item.title },
-                                onShare = { shareFile(context, item.file) },
-                                onDelete = {
-                                    item.file.delete()
-                                    favorites = favorites - item.file.name
-                                    prefs.edit().putStringSet("favorites", favorites).apply()
-                                    entries = loadEntries(folder)
-                                    notice = "Deleted"
-                                }
-                            )
+                    val drawCard: @Composable (GalleryEntry) -> Unit = { item ->
+                        GalleryCard(item, context.cacheDir, item.file.name in favorites,
+                            onDetails = { detail = item },
+                            onOpen = { openInMinecraft(context, item.file) { notice = it } },
+                            onFavorite = { toggleFavorite(item) },
+                            onRename = { renameTarget = item; renameText = item.title },
+                            onShare = { shareFile(context, item.file) },
+                            onDelete = { item.file.delete(); entries = loadEntries(folder); notice = "Deleted" })
+                    }
+                    if (gridMode) {
+                        LazyVerticalGrid(columns = GridCells.Fixed(2), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
+                            gridItems(visible, key = { it.file.absolutePath }) { drawCard(it) }
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
+                            items(visible, key = { it.file.absolutePath }) { drawCard(it) }
                         }
                     }
                 }
