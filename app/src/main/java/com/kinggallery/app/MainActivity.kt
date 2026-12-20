@@ -3,6 +3,7 @@ package com.kinggallery.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -13,27 +14,32 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import android.graphics.BitmapFactory
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
-import java.util.zip.ZipFile
 import java.util.Locale
+import java.util.zip.ZipFile
 
 private val Forest = Color(0xFF071B16)
 private val Panel = Color(0xFF102A22)
@@ -42,7 +48,8 @@ private val Muted = Color(0xFF9CB8AC)
 
 data class GalleryEntry(val file: File, val category: String) {
     val title: String get() = file.nameWithoutExtension
-    val size: String get() = if (file.length() < 1024 * 1024) "${file.length() / 1024} KB" else String.format(Locale.US, "%.1f MB", file.length() / 1048576.0)
+    val size: String get() = formatBytes(file.length())
+    val extension: String get() = file.extension.uppercase(Locale.ROOT)
 }
 
 class MainActivity : ComponentActivity() {
@@ -57,42 +64,59 @@ class MainActivity : ComponentActivity() {
 fun KingGalleryApp() {
     val context = LocalContext.current
     val folder = remember { File(context.filesDir, "gallery").apply { mkdirs() } }
+    val prefs = remember { context.getSharedPreferences("king_gallery", 0) }
     var entries by remember { mutableStateOf(loadEntries(folder)) }
     var selected by remember { mutableStateOf("All") }
     var query by remember { mutableStateOf("") }
-    var showSkinViewer by remember { mutableStateOf(false) }
+    var favoritesOnly by remember { mutableStateOf(false) }
+    var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
+    var sortNewest by remember { mutableStateOf(true) }
+    var detail by remember { mutableStateOf<GalleryEntry?>(null) }
+    var renameTarget by remember { mutableStateOf<GalleryEntry?>(null) }
+    var renameText by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
-    val categories = listOf("All", "Add-ons", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Other")
+    val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
+
+    fun toggleFavorite(item: GalleryEntry) {
+        val key = item.file.name
+        favorites = if (key in favorites) favorites - key else favorites + key
+        prefs.edit().putStringSet("favorites", favorites).apply()
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try {
                 val name = queryDisplayName(context, uri) ?: "Minecraft-${System.currentTimeMillis()}.mcpack"
                 val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
                 val dest = File(folder, safeName).let { if (it.exists()) File(folder, "${System.currentTimeMillis()}_$safeName") else it }
-                context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
+                val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read selected file")
+                input.use { source -> dest.outputStream().use { output -> source.copyTo(output) } }
                 entries = loadEntries(folder)
                 notice = "Imported: ${dest.name}"
             } catch (e: Exception) { notice = "Import failed: ${e.message ?: "unknown error"}" }
         }
     }
-    val filtered = entries.filter {
-        (selected == "All" || it.category == selected) &&
-            it.title.contains(query, ignoreCase = true)
-    }
 
-    MaterialTheme(colorScheme = darkColorScheme(
-        primary = Emerald, secondary = Emerald, background = Forest, surface = Panel,
-        onPrimary = Forest, onBackground = Color.White, onSurface = Color.White
-    )) {
+    val visible = entries.filter {
+        (selected == "All" || it.category == selected) &&
+        (!favoritesOnly || it.file.name in favorites) &&
+        (it.title.contains(query, ignoreCase = true) || it.extension.contains(query, ignoreCase = true))
+    }.let { list -> if (sortNewest) list.sortedByDescending { it.file.lastModified() } else list.sortedBy { it.title.lowercase(Locale.ROOT) } }
+
+    MaterialTheme(colorScheme = darkColorScheme(primary = Emerald, secondary = Emerald, background = Forest, surface = Panel, onPrimary = Forest, onBackground = Color.White, onSurface = Color.White)) {
         Scaffold(
             containerColor = Forest,
             topBar = {
                 TopAppBar(
-                    title = {
-                        Column {
-                            Text("KING GALLERY", fontWeight = FontWeight.Black)
-                            Text("MINECRAFT BEDROCK LIBRARY  •  OFFLINE", style = MaterialTheme.typography.labelSmall, color = Muted)
+                    title = { Column {
+                        Text("KING GALLERY", fontWeight = FontWeight.Black)
+                        Text("MINECRAFT BEDROCK LIBRARY • OFFLINE", style = MaterialTheme.typography.labelSmall, color = Muted)
+                    } },
+                    actions = {
+                        IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
+                            Icon(if (favoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Favorites only", tint = Emerald)
                         }
+                        IconButton(onClick = { sortNewest = !sortNewest }) { Icon(Icons.Default.Sort, "Change sorting", tint = Emerald) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest)
                 )
@@ -107,73 +131,101 @@ fun KingGalleryApp() {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatCard("FILES", entries.size.toString(), Modifier.weight(1f))
                     StatCard("STORAGE", formatBytes(entries.sumOf { it.file.length() }), Modifier.weight(1f))
-                    StatCard("MODE", "OFFLINE", Modifier.weight(1f))
+                    StatCard("SHOWING", visible.size.toString(), Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Search your gallery…", color = Muted) },
+                    placeholder = { Text("Search names or file types…", color = Muted) },
                     leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) },
                     singleLine = true, shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Emerald, unfocusedBorderColor = Panel,
-                        focusedContainerColor = Panel, unfocusedContainerColor = Panel
-                    )
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Emerald, unfocusedBorderColor = Panel, focusedContainerColor = Panel, unfocusedContainerColor = Panel)
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    TextButton(onClick = { showSkinViewer = true }) { Text("3D SKIN VIEWER") }
-                    TextButton(onClick = { picker.launch(arrayOf("image/png")) }) { Text("IMPORT SKIN PNG") }
-                }
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(categories) { cat ->
-                        FilterChip(selected = selected == cat, onClick = { selected = cat }, label = { Text(cat) })
-                    }
-                }
                 Spacer(Modifier.height(8.dp))
+                Text("SORT: ${if (sortNewest) "Recently added" else "Name A–Z"}   •   ${if (favoritesOnly) "Favourites" else "All items"}", color = Muted, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    items(categories) { cat -> FilterChip(selected = selected == cat, onClick = { selected = cat }, label = { Text(cat) }) }
+                }
                 if (notice.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
                     Text(notice, color = Emerald, style = MaterialTheme.typography.bodySmall)
                 }
-                if (filtered.isEmpty()) {
+                if (visible.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.FolderOpen, null, tint = Emerald, modifier = Modifier.size(54.dp))
                             Spacer(Modifier.height(10.dp))
                             Text(if (entries.isEmpty()) "Your gallery is empty" else "No matching files", fontWeight = FontWeight.Bold)
-                            Text("Tap + to import .mcaddon, .mcpack, .mcworld or PNG", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            Text("Import .mcaddon • .mcpack • .mcworld • .mctemplate • PNG", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 90.dp)) {
-                        items(filtered, key = { it.file.absolutePath }) { item ->
-                            GalleryCard(item, context.cacheDir,
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
+                        items(visible, key = { it.file.absolutePath }) { item ->
+                            GalleryCard(
+                                item = item,
+                                cacheDir = context.cacheDir,
+                                favorite = item.file.name in favorites,
+                                onDetails = { detail = item },
                                 onOpen = { openInMinecraft(context, item.file) { notice = it } },
+                                onFavorite = { toggleFavorite(item) },
+                                onRename = { renameTarget = item; renameText = item.title },
                                 onDelete = {
                                     item.file.delete()
+                                    favorites = favorites - item.file.name
+                                    prefs.edit().putStringSet("favorites", favorites).apply()
                                     entries = loadEntries(folder)
-                                    notice = "File deleted"
-                                })
+                                    notice = "Deleted"
+                                }
+                            )
                         }
                     }
                 }
             }
         }
-        if (showSkinViewer) {
+
+        detail?.let { item ->
             AlertDialog(
-                onDismissRequest = { showSkinViewer = false },
-                title = { Text("3D Skin Viewer") },
+                onDismissRequest = { detail = null },
+                title = { Text(item.title, fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Skin preview workspace", color = Emerald, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(12.dp))
-                        Box(Modifier.fillMaxWidth().height(180.dp).background(Panel, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-                            Text("3D PLAYER PREVIEW", color = Muted, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text("Import a Minecraft PNG skin to preview it here. Full textured 3D model controls are being added.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        val thumb = thumbnailFor(item.file, context.cacheDir)
+                        val bmp = remember(thumb?.absolutePath) { thumb?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
+                        if (bmp != null) Image(bmp, contentDescription = "Content preview", modifier = Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Fit)
+                        Text("Category: ${item.category}")
+                        Text("File type: .${item.file.extension}")
+                        Text("Size: ${item.size}")
+                        Text("Modified: ${java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(item.file.lastModified())}")
+                        Text("Location: Private offline app storage", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        if (thumb == null) Text("No embedded preview image found. You can still open the content in Minecraft.", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 },
-                confirmButton = { TextButton(onClick = { showSkinViewer = false }) { Text("CLOSE") } }
+                confirmButton = { TextButton(onClick = { detail = null }) { Text("CLOSE") } },
+                dismissButton = { TextButton(onClick = { detail = null; openInMinecraft(context, item.file) { notice = it } }) { Text("OPEN IN GAME") } }
+            )
+        }
+
+        renameTarget?.let { item ->
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                title = { Text("Rename item") },
+                text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("Name") }) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val safe = renameText.trim().replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                        if (safe.isNotBlank()) {
+                            val target = File(folder, safe + "." + item.file.extension)
+                            if (!target.exists() && item.file.renameTo(target)) {
+                                entries = loadEntries(folder)
+                                notice = "Renamed"
+                            } else notice = "Could not rename: name may already exist"
+                        }
+                        renameTarget = null
+                    }) { Text("SAVE") }
+                },
+                dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("CANCEL") } }
             )
         }
     }
@@ -181,41 +233,39 @@ fun KingGalleryApp() {
 
 @Composable
 private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier.background(Panel, RoundedCornerShape(14.dp)).padding(12.dp)) {
+    Column(modifier.background(Panel, RoundedCornerShape(14.dp)).padding(11.dp)) {
         Text(label, color = Muted, style = MaterialTheme.typography.labelSmall)
         Text(value, color = Emerald, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-private fun GalleryCard(item: GalleryEntry, cacheDir: File, onOpen: () -> Unit, onDelete: () -> Unit) {
-    val thumbnail = remember(item.file.absolutePath, item.file.lastModified()) {
-        thumbnailFor(item.file, cacheDir)
-    }
-    val bitmap = remember(thumbnail?.absolutePath, thumbnail?.lastModified()) {
-        thumbnail?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() }
-    }
-    Row(
-        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.size(58.dp).background(Forest, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-            if (bitmap != null) {
-                Image(bitmap = bitmap, contentDescription = "${item.title} preview",
-                    modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            } else {
-                Text(when (item.category) { "Skins" -> "👤"; "Worlds" -> "🌍"; "Add-ons" -> "🧩"; else -> "📦" },
-                    style = MaterialTheme.typography.headlineSmall)
+private fun GalleryCard(
+    item: GalleryEntry, cacheDir: File, favorite: Boolean,
+    onDetails: () -> Unit, onOpen: () -> Unit, onFavorite: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit
+) {
+    val thumbnail = remember(item.file.absolutePath, item.file.lastModified()) { thumbnailFor(item.file, cacheDir) }
+    val bitmap = remember(thumbnail?.absolutePath, thumbnail?.lastModified()) { thumbnail?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
+    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(11.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(66.dp).background(Forest, RoundedCornerShape(12.dp)).clickable { onDetails() }, contentAlignment = Alignment.Center) {
+                if (bitmap != null) Image(bitmap, contentDescription = "${item.title} preview", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Text(when (item.category) { "Skins" -> "👤"; "Worlds", "World Templates" -> "🌍"; "Add-ons" -> "🧩"; else -> "📦" }, style = MaterialTheme.typography.headlineSmall)
             }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f).clickable { onDetails() }) {
+                Text(item.title, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("${item.category} • ${item.size}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text(".${item.file.extension.uppercase(Locale.ROOT)}" + if (thumbnail != null) " • PREVIEW" else "", color = Emerald, style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(onClick = onFavorite) { Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Favorite", tint = Emerald) }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(item.title, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text("${item.category}  •  ${item.size}", color = Muted, style = MaterialTheme.typography.bodySmall)
-            if (thumbnail != null) Text("PREVIEW", color = Emerald, style = MaterialTheme.typography.labelSmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDetails) { Icon(Icons.Default.Info, null); Spacer(Modifier.width(4.dp)); Text("DETAILS") }
+            TextButton(onClick = onRename) { Icon(Icons.Default.Edit, null); Spacer(Modifier.width(4.dp)); Text("EDIT") }
+            TextButton(onClick = onOpen) { Icon(Icons.Default.FolderOpen, null, tint = Emerald); Spacer(Modifier.width(4.dp)); Text("OPEN") }
+            TextButton(onClick = onDelete) { Icon(Icons.Default.Delete, null, tint = Muted) }
         }
-        IconButton(onClick = onOpen) { Icon(Icons.Default.FolderOpen, "Open in Minecraft", tint = Emerald) }
-        IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete", tint = Muted) }
     }
 }
 
@@ -223,7 +273,7 @@ private fun thumbnailFor(file: File, cacheDir: File): File? {
     if (!file.exists()) return null
     if (file.extension.equals("png", ignoreCase = true)) return file
     val preferred = when (file.extension.lowercase(Locale.ROOT)) {
-        "mcworld" -> listOf("world_icon.png", "icon.png", "pack_icon.png")
+        "mcworld", "mctemplate" -> listOf("world_icon.png", "pack_icon.png", "icon.png", "world_icon.jpeg")
         "mcaddon", "mcpack", "zip" -> listOf("pack_icon.png", "icon.png", "world_icon.png")
         else -> return null
     }
@@ -232,31 +282,28 @@ private fun thumbnailFor(file: File, cacheDir: File): File? {
     if (cached.exists() && cached.length() > 0) return cached
     return try {
         ZipFile(file).use { zip ->
-            val candidates = zip.entries().asSequence()
-                .filter { !it.isDirectory && it.name.substringAfterLast('/').lowercase(Locale.ROOT) in preferred }
-                .sortedBy { entry ->
-                    preferred.indexOf(entry.name.substringAfterLast('/').lowercase(Locale.ROOT))
-                }
-            val entry = candidates.firstOrNull() ?: return@use null
-            zip.getInputStream(entry).use { input ->
-                cached.outputStream().use { output -> input.copyTo(output) }
-            }
+            val entries = zip.entries().asSequence().filter { !it.isDirectory }
+            val entry = entries.firstOrNull { it.name.substringAfterLast('/').equals("world_icon.png", true) }
+                ?: zip.entries().asSequence().firstOrNull { e -> !e.isDirectory && preferred.any { e.name.substringAfterLast('/').equals(it, true) } }
+                ?: return@use null
+            zip.getInputStream(entry).use { input -> cached.outputStream().use { output -> input.copyTo(output) } }
             if (cached.exists() && cached.length() > 0) cached else null
         }
     } catch (_: Exception) { null }
 }
 
 private fun loadEntries(folder: File): List<GalleryEntry> =
-    folder.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.map {
-        GalleryEntry(it, categoryFor(it.name))
-    } ?: emptyList()
+    folder.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.map { GalleryEntry(it, categoryFor(it.name)) } ?: emptyList()
 
 private fun categoryFor(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
     "mcaddon" -> "Add-ons"
     "mcworld" -> "Worlds"
+    "mctemplate" -> "World Templates"
     "mcpack" -> "Resource Packs"
     "png" -> "Skins"
     "zip" -> "Other"
+    "mcstructure" -> "Worlds"
+    "mcmeta" -> "Other"
     else -> "Other"
 }
 
@@ -274,6 +321,7 @@ private fun openInMinecraft(context: android.content.Context, file: File, report
             "mcaddon" -> "application/x-minecraft-addon"
             "mcpack" -> "application/x-minecraft-pack"
             "mcworld" -> "application/x-minecraft-world"
+            "mctemplate" -> "application/x-minecraft-world-template"
             "png" -> "image/png"
             "zip" -> "application/zip"
             else -> "*/*"
@@ -283,13 +331,11 @@ private fun openInMinecraft(context: android.content.Context, file: File, report
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Open with Minecraft"))
-    } catch (e: Exception) {
-        report("Could not open this file. Check Minecraft is installed and supports this file type.")
-    }
+    } catch (_: Exception) { report("Could not open this file. Check Minecraft is installed and supports this file type.") }
 }
 
 private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / 1048576.0)
     bytes >= 1024L -> "${bytes / 1024} KB"
-    else -> "$bytes B"
+    else -> "${bytes} B"
 }
