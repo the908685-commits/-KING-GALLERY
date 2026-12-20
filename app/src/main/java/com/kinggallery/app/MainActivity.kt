@@ -49,6 +49,7 @@ import java.util.Locale
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import org.json.JSONObject
 
 private val Forest = Color(0xFF071B16)
 private val Panel = Color(0xFF102A22)
@@ -256,6 +257,11 @@ fun KingGalleryApp() {
                         Text("Size: ${item.size}")
                         Text("Modified: ${java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(item.file.lastModified())}")
                         Text("Location: Private offline app storage", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        val manifestReport = remember(item.file.absolutePath, item.file.lastModified()) { manifestDiagnostics(item.file) }
+                        if (manifestReport.isNotBlank()) {
+                            Text("MANIFEST / DEPENDENCY CHECK", color = Emerald, fontWeight = FontWeight.Bold)
+                            Text(manifestReport, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
                         if (thumb == null) Text("No embedded preview image found. You can still open the content in Minecraft.", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 },
@@ -350,6 +356,29 @@ private fun thumbnailFor(file: File, cacheDir: File): File? {
     } catch (_: Exception) { null }
 }
 
+private fun manifestDiagnostics(file: File): String {
+    if (file.extension.lowercase(Locale.ROOT) !in listOf("mcaddon", "mcpack", "zip")) return ""
+    return try {
+        ZipFile(file).use { zip ->
+            val found = zip.entries().asSequence().filter { !it.isDirectory && it.name.substringAfterLast("/") == "manifest.json" }.take(8).toList()
+            found.map { entry ->
+                try {
+                    val json = zip.getInputStream(entry).bufferedReader().use { JSONObject(it.readText()) }
+                    val header = json.optJSONObject("header")
+                    val modules = json.optJSONArray("modules")
+                    val dependencies = json.optJSONArray("dependencies")
+                    val headerUuid = header?.optString("uuid").orEmpty()
+                    val moduleCount = modules?.length() ?: 0
+                    val dependencyCount = dependencies?.length() ?: 0
+                    val badDependencies = if (dependencies == null) 0 else (0 until dependencies.length()).count { index ->
+                        dependencies.optJSONObject(index)?.optString("uuid").isNullOrBlank()
+                    }
+                    "Manifest OK: UUID " + if (headerUuid.isBlank()) "missing" else "present" + ", modules " + moduleCount + ", dependencies " + dependencyCount + ", malformed dependencies " + badDependencies
+                } catch (_: Exception) { "Invalid manifest.json" }
+            }.joinToString("\n")
+        }
+    } catch (_: Exception) { "" }
+}
 private fun loadEntries(folder: File): List<GalleryEntry> =
     folder.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.map { GalleryEntry(it, categoryFor(it.name)) } ?: emptyList()
 
