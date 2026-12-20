@@ -373,7 +373,7 @@ private fun manifestDiagnostics(file: File): String {
                     val badDependencies = if (dependencies == null) 0 else (0 until dependencies.length()).count { index ->
                         dependencies.optJSONObject(index)?.optString("uuid").isNullOrBlank()
                     }
-                    "Manifest OK: UUID " + if (headerUuid.isBlank()) "missing" else "present" + ", modules " + moduleCount + ", dependencies " + dependencyCount + ", malformed dependencies " + badDependencies
+                    "Manifest OK: UUID " + (if (headerUuid.isBlank()) "missing" else "present") + ", modules " + moduleCount + ", dependencies " + dependencyCount + ", malformed dependencies " + badDependencies
                 } catch (_: Exception) { "Invalid manifest.json" }
             }.joinToString("\n")
         }
