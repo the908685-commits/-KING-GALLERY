@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -87,16 +88,16 @@ fun KingGalleryApp() {
         var imported = 0
         uris.forEach { uri ->
             try {
-                val name = queryDisplayName(context, uri) ?: "Minecraft-\${System.currentTimeMillis()}.mcpack"
+                val name = queryDisplayName(context, uri) ?: "Minecraft-${System.currentTimeMillis()}.mcpack"
                 val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
-                val dest = File(folder, safeName).let { if (it.exists()) File(folder, "\${System.currentTimeMillis()}_\$safeName") else it }
+                val dest = File(folder, safeName).let { if (it.exists()) File(folder, "${System.currentTimeMillis()}_$safeName") else it }
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read selected file")
                 input.use { source -> dest.outputStream().use { output -> source.copyTo(output) } }
                 imported++
             } catch (_: Exception) { }
         }
         entries = loadEntries(folder)
-        notice = if (imported > 0) "Imported \$imported file(s)" else "No files imported"
+        notice = if (imported > 0) "Imported $imported file(s)" else "No files imported"
     }
 
     val visible = entries.filter {
@@ -347,7 +348,7 @@ private fun shareFile(context: android.content.Context, file: File) {
             clipData = android.content.ClipData.newUri(context.contentResolver, file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share \${file.name}"))
+        context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
     } catch (_: Exception) { }
 }
 
