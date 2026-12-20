@@ -83,18 +83,20 @@ fun KingGalleryApp() {
         prefs.edit().putStringSet("favorites", favorites).apply()
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        var imported = 0
+        uris.forEach { uri ->
             try {
-                val name = queryDisplayName(context, uri) ?: "Minecraft-${System.currentTimeMillis()}.mcpack"
+                val name = queryDisplayName(context, uri) ?: "Minecraft-\${System.currentTimeMillis()}.mcpack"
                 val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
-                val dest = File(folder, safeName).let { if (it.exists()) File(folder, "${System.currentTimeMillis()}_$safeName") else it }
+                val dest = File(folder, safeName).let { if (it.exists()) File(folder, "\${System.currentTimeMillis()}_\$safeName") else it }
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read selected file")
                 input.use { source -> dest.outputStream().use { output -> source.copyTo(output) } }
-                entries = loadEntries(folder)
-                notice = "Imported: ${dest.name}"
-            } catch (e: Exception) { notice = "Import failed: ${e.message ?: "unknown error"}" }
+                imported++
+            } catch (_: Exception) { }
         }
+        entries = loadEntries(folder)
+        notice = if (imported > 0) "Imported \$imported file(s)" else "No files imported"
     }
 
     val visible = entries.filter {
@@ -171,6 +173,7 @@ fun KingGalleryApp() {
                                 onOpen = { openInMinecraft(context, item.file) { notice = it } },
                                 onFavorite = { toggleFavorite(item) },
                                 onRename = { renameTarget = item; renameText = item.title },
+                                onShare = { shareFile(context, item.file) },
                                 onDelete = {
                                     item.file.delete()
                                     favorites = favorites - item.file.name
@@ -242,7 +245,7 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 @Composable
 private fun GalleryCard(
     item: GalleryEntry, cacheDir: File, favorite: Boolean,
-    onDetails: () -> Unit, onOpen: () -> Unit, onFavorite: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit
+    onDetails: () -> Unit, onOpen: () -> Unit, onFavorite: () -> Unit, onRename: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit
 ) {
     val thumbnail = remember(item.file.absolutePath, item.file.lastModified()) { thumbnailFor(item.file, cacheDir) }
     val bitmap = remember(thumbnail?.absolutePath, thumbnail?.lastModified()) { thumbnail?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
@@ -264,6 +267,7 @@ private fun GalleryCard(
             TextButton(onClick = onDetails) { Icon(Icons.Default.Info, null); Spacer(Modifier.width(4.dp)); Text("DETAILS") }
             TextButton(onClick = onRename) { Icon(Icons.Default.Edit, null); Spacer(Modifier.width(4.dp)); Text("EDIT") }
             TextButton(onClick = onOpen) { Icon(Icons.Default.FolderOpen, null, tint = Emerald); Spacer(Modifier.width(4.dp)); Text("OPEN") }
+            TextButton(onClick = onShare) { Icon(Icons.Default.Share, null); Text("SHARE") }
             TextButton(onClick = onDelete) { Icon(Icons.Default.Delete, null, tint = Muted) }
         }
     }
@@ -332,6 +336,19 @@ private fun openInMinecraft(context: android.content.Context, file: File, report
         }
         context.startActivity(Intent.createChooser(intent, "Open with Minecraft"))
     } catch (_: Exception) { report("Could not open this file. Check Minecraft is installed and supports this file type.") }
+}
+
+private fun shareFile(context: android.content.Context, file: File) {
+    try {
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".provider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = if (file.extension.equals("png", true)) "image/png" else "application/octet-stream"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newUri(context.contentResolver, file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share \${file.name}"))
+    } catch (_: Exception) { }
 }
 
 private fun formatBytes(bytes: Long): String = when {
