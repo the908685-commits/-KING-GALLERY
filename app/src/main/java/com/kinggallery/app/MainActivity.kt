@@ -65,7 +65,7 @@ fun KingGalleryApp() {
                 val name = queryDisplayName(context, uri) ?: "Minecraft-${System.currentTimeMillis()}.mcpack"
                 val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
                 val dest = File(folder, safeName).let { if (it.exists()) File(folder, "${System.currentTimeMillis()}_$safeName") else it }
-                context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use(input::copyTo) }
+                context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
                 entries = loadEntries(folder)
                 notice = "Imported: ${dest.name}"
             } catch (e: Exception) { notice = "Import failed: ${e.message ?: "unknown error"}" }
