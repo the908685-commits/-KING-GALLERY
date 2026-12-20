@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,11 +25,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import android.graphics.BitmapFactory
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
+import java.util.zip.ZipFile
 import java.util.Locale
 
 private val Forest = Color(0xFF071B16)
@@ -142,7 +146,7 @@ fun KingGalleryApp() {
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 90.dp)) {
                         items(filtered, key = { it.file.absolutePath }) { item ->
-                            GalleryCard(item,
+                            GalleryCard(item, context.cacheDir,
                                 onOpen = { openInMinecraft(context, item.file) { notice = it } },
                                 onDelete = {
                                     item.file.delete()
@@ -184,22 +188,62 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun GalleryCard(item: GalleryEntry, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun GalleryCard(item: GalleryEntry, cacheDir: File, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val thumbnail = remember(item.file.absolutePath, item.file.lastModified()) {
+        thumbnailFor(item.file, cacheDir)
+    }
+    val bitmap = remember(thumbnail?.absolutePath, thumbnail?.lastModified()) {
+        thumbnail?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() }
+    }
     Row(
         Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(52.dp).background(Forest, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-            Text(when (item.category) { "Skins" -> "👤"; "Worlds" -> "🌍"; else -> "📦" }, style = MaterialTheme.typography.headlineSmall)
+        Box(Modifier.size(58.dp).background(Forest, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+            if (bitmap != null) {
+                Image(bitmap = bitmap, contentDescription = "${item.title} preview",
+                    modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            } else {
+                Text(when (item.category) { "Skins" -> "👤"; "Worlds" -> "🌍"; "Add-ons" -> "🧩"; else -> "📦" },
+                    style = MaterialTheme.typography.headlineSmall)
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(item.title, fontWeight = FontWeight.Bold, maxLines = 1)
             Text("${item.category}  •  ${item.size}", color = Muted, style = MaterialTheme.typography.bodySmall)
+            if (thumbnail != null) Text("PREVIEW", color = Emerald, style = MaterialTheme.typography.labelSmall)
         }
         IconButton(onClick = onOpen) { Icon(Icons.Default.FolderOpen, "Open in Minecraft", tint = Emerald) }
         IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete", tint = Muted) }
     }
+}
+
+private fun thumbnailFor(file: File, cacheDir: File): File? {
+    if (!file.exists()) return null
+    if (file.extension.equals("png", ignoreCase = true)) return file
+    val preferred = when (file.extension.lowercase(Locale.ROOT)) {
+        "mcworld" -> listOf("world_icon.png", "icon.png", "pack_icon.png")
+        "mcaddon", "mcpack", "zip" -> listOf("pack_icon.png", "icon.png", "world_icon.png")
+        else -> return null
+    }
+    val thumbDir = File(cacheDir, "king_gallery_thumbnails").apply { mkdirs() }
+    val cached = File(thumbDir, "${file.name.hashCode()}_${file.lastModified()}.png")
+    if (cached.exists() && cached.length() > 0) return cached
+    return try {
+        ZipFile(file).use { zip ->
+            val candidates = zip.entries().asSequence()
+                .filter { !it.isDirectory && it.name.substringAfterLast('/').lowercase(Locale.ROOT) in preferred }
+                .sortedBy { entry ->
+                    preferred.indexOf(entry.name.substringAfterLast('/').lowercase(Locale.ROOT))
+                }
+            val entry = candidates.firstOrNull() ?: return@use null
+            zip.getInputStream(entry).use { input ->
+                cached.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (cached.exists() && cached.length() > 0) cached else null
+        }
+    } catch (_: Exception) { null }
 }
 
 private fun loadEntries(folder: File): List<GalleryEntry> =
