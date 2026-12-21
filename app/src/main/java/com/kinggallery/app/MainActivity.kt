@@ -93,7 +93,6 @@ fun KingGalleryApp() {
     var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinEditorTarget by remember { mutableStateOf<File?>(null) }
     var showNewSkinEditor by remember { mutableStateOf(false) }
-    var gridMode by remember { mutableStateOf(true) }
     val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
 
     fun toggleFavorite(item: GalleryEntry) {
