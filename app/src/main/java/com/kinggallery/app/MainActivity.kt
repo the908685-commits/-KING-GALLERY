@@ -44,6 +44,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.zip.ZipFile
@@ -94,6 +98,16 @@ fun KingGalleryApp() {
     var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinEditorTarget by remember { mutableStateOf<File?>(null) }
     var showNewSkinEditor by remember { mutableStateOf(false) }
+    var driveTreeUri by remember { mutableStateOf(prefs.getString("drive_tree_uri", null)?.let(Uri::parse)) }
+    val scope = rememberCoroutineScope()
+    val driveFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) try {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            driveTreeUri = uri
+            prefs.edit().putString("drive_tree_uri", uri.toString()).apply()
+            notice = "Drive folder connected. Tap SYNC DRIVE."
+        } catch (_: Exception) { notice = "Could not save folder permission" }
+    }
     val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
 
     fun toggleFavorite(item: GalleryEntry) {
@@ -331,10 +345,24 @@ fun KingGalleryApp() {
                         Text("DRIVE RESTORE")
                     }
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = { driveFolderPicker.launch(driveTreeUri) }) {
+                        Text(if (driveTreeUri == null) "CONNECT DRIVE FOLDER" else "CHANGE DRIVE FOLDER")
+                    }
+                    Button(modifier = Modifier.weight(1f), enabled = driveTreeUri != null, onClick = {
+                        val tree = driveTreeUri
+                        if (tree != null) scope.launch {
+                            notice = "Syncing Drive folder…"
+                            val result = withContext(Dispatchers.IO) { syncDriveFolder(context, tree, folder) }
+                            entries = loadEntries(folder)
+                            notice = result
+                        }
+                    }) { Text("SYNC DRIVE") }
+                }
                 Text(
-                    "Choose Google Drive in the Android save/open picker to store or restore your ZIP backup.",
-                    color = Muted,
-                    style = MaterialTheme.typography.bodySmall
+                    if (driveTreeUri == null) "Select your private KING GALLERY folder in Google Drive and grant access."
+                    else "Connected folder • Sync downloads supported files and uploads missing local files.",
+                    color = Muted, style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
@@ -722,6 +750,72 @@ private fun shareFile(context: android.content.Context, file: File) {
         }
         context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
     } catch (_: Exception) { }
+}
+
+
+private fun syncDriveFolder(context: android.content.Context, treeUri: Uri, localFolder: File): String {
+    return try {
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: error("Drive folder unavailable")
+        if (!root.isDirectory || !root.canRead()) error("Folder permission missing")
+        var downloaded = 0
+        var uploaded = 0
+        var skipped = 0
+        var totalBytes = 0L
+        val remoteFiles = mutableListOf<DocumentFile>()
+        fun collect(dir: DocumentFile, depth: Int) {
+            if (depth > 12 || remoteFiles.size >= 1000) return
+            dir.listFiles().forEach { item ->
+                if (item.isDirectory) collect(item, depth + 1)
+                else if (item.isFile && isAllowedGalleryFile(item.name.orEmpty())) remoteFiles.add(item)
+            }
+        }
+        collect(root, 0)
+        val knownNames = remoteFiles.mapNotNull { it.name }.toMutableSet()
+        for (remote in remoteFiles) {
+            val name = remote.name.orEmpty().substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            if (name.isBlank() || !isAllowedGalleryFile(name)) { skipped++; continue }
+            if (File(localFolder, name).exists()) continue
+            val temp = File(localFolder, ".drive-" + UUID.randomUUID() + ".part")
+            try {
+                val input = context.contentResolver.openInputStream(remote.uri) ?: error("Cannot read Drive file")
+                var copied = 0L
+                input.use { source -> temp.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(32768)
+                    while (true) {
+                        val n = source.read(buffer)
+                        if (n < 0) break
+                        copied += n
+                        totalBytes += n
+                        if (copied > 536870912L || totalBytes > 1073741824L) error("Sync size limit reached")
+                        output.write(buffer, 0, n)
+                    }
+                } }
+                if (copied == 0L) error("Empty file")
+                var target = File(localFolder, name)
+                var suffix = 2
+                while (target.exists()) {
+                    val ext = name.substringAfterLast('.', "")
+                    val base = if (ext.isEmpty()) name else name.removeSuffix(".$ext")
+                    target = File(localFolder, "$base ($suffix)" + if (ext.isEmpty()) "" else ".$ext")
+                    suffix++
+                }
+                if (!temp.renameTo(target)) error("Cannot save file")
+                downloaded++
+            } catch (_: Exception) { temp.delete(); skipped++ }
+        }
+        localFolder.listFiles()?.filter { it.isFile && isAllowedGalleryFile(it.name) }?.forEach { local ->
+            if (local.name in knownNames || uploaded + downloaded + skipped >= 1000) return@forEach
+            try {
+                val mime = if (local.extension.equals("png", true)) "image/png" else "application/octet-stream"
+                val created = root.createFile(mime, local.name) ?: error("Cannot create Drive file")
+                val output = context.contentResolver.openOutputStream(created.uri) ?: error("Cannot write Drive file")
+                output.use { sink -> local.inputStream().buffered().use { it.copyTo(sink) } }
+                knownNames.add(local.name)
+                uploaded++
+            } catch (_: Exception) { skipped++ }
+        }
+        "Drive sync complete • Downloaded $downloaded • Uploaded $uploaded • Skipped $skipped"
+    } catch (e: Exception) { "Drive sync failed: " + (e.message ?: "check folder permission") }
 }
 
 private fun formatBytes(bytes: Long): String = when {
