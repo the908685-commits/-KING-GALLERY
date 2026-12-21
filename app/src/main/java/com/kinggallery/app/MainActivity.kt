@@ -320,7 +320,7 @@ fun KingGalleryApp() {
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(5.dp))
-                        Text("EXPORT BACKUP")
+                        Text("CLOUD / DRIVE BACKUP")
                     }
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
@@ -328,9 +328,14 @@ fun KingGalleryApp() {
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(5.dp))
-                        Text("RESTORE BACKUP")
+                        Text("DRIVE RESTORE")
                     }
                 }
+                Text(
+                    "Choose Google Drive in the Android save/open picker to store or restore your ZIP backup.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
