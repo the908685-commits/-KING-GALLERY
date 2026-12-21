@@ -170,6 +170,8 @@ fun KingGalleryApp() {
             var count = 0
             var totalBytes = 0L
             var entryCount = 0
+            var restoredFavoriteNames = emptySet<String>()
+            val restoredNameMap = mutableMapOf<String, String>()
             try {
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read backup")
                 input.use { raw ->
@@ -178,37 +180,59 @@ fun KingGalleryApp() {
                             val entry = zip.nextEntry ?: break
                             entryCount++
                             if (entryCount > 5000) error("Backup contains too many files")
-                            val isCover = entry.name.startsWith("covers/")
-                            val isPack = entry.name.startsWith("packs/") || (!entry.name.contains("/") && !entry.name.startsWith("metadata/"))
-                            val name = entry.name.substringAfterLast("/")
-                            val allowed = if (isCover) name.endsWith(".cover") else isAllowedGalleryFile(name)
-                            if (!entry.isDirectory && name.isNotBlank() && name != "." && name != ".." &&
-                                !name.startsWith(".") && (isCover || isPack) && allowed) {
-                                val destinationFolder = if (isCover) coversDir else folder
-                                val target = File(destinationFolder, name)
-                                if (target.canonicalFile.parentFile == destinationFolder.canonicalFile) {
-                                    val destination = if (target.exists()) {
-                                        File(destinationFolder, System.currentTimeMillis().toString() + "_" + name)
-                                    } else target
-                                    destination.outputStream().buffered().use { output ->
-                                        val buffer = ByteArray(8192)
-                                        while (true) {
-                                            val read = zip.read(buffer)
-                                            if (read <= 0) break
-                                            totalBytes += read
-                                            if (totalBytes > 536870912L) error("Backup is larger than 512 MB")
-                                            output.write(buffer, 0, read)
+                            if (!entry.isDirectory && entry.name == "metadata/backup.json") {
+                                val metadataBytes = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(4096)
+                                while (true) {
+                                    val read = zip.read(buffer)
+                                    if (read <= 0) break
+                                    if (metadataBytes.size() + read > 65536) error("Backup metadata is too large")
+                                    metadataBytes.write(buffer, 0, read)
+                                }
+                                val metadata = JSONObject(metadataBytes.toString("UTF-8"))
+                                val savedFavorites = metadata.optJSONArray("favorites") ?: JSONArray()
+                                restoredFavoriteNames = (0 until savedFavorites.length())
+                                    .mapNotNull { savedFavorites.optString(it).takeIf { name -> name.isNotBlank() } }
+                                    .toSet()
+                            } else {
+                                val isCover = entry.name.startsWith("covers/")
+                                val isPack = entry.name.startsWith("packs/") || (!entry.name.contains("/") && !entry.name.startsWith("metadata/"))
+                                val name = entry.name.substringAfterLast("/")
+                                val allowed = if (isCover) name.endsWith(".cover") else isAllowedGalleryFile(name)
+                                if (!entry.isDirectory && name.isNotBlank() && name != "." && name != ".." &&
+                                    !name.startsWith(".") && (isCover || isPack) && allowed) {
+                                    val destinationFolder = if (isCover) coversDir else folder
+                                    val target = File(destinationFolder, name)
+                                    if (target.canonicalFile.parentFile == destinationFolder.canonicalFile) {
+                                        val destination = if (target.exists()) {
+                                            File(destinationFolder, System.currentTimeMillis().toString() + "_" + name)
+                                        } else target
+                                        destination.outputStream().buffered().use { output ->
+                                            val dataBuffer = ByteArray(8192)
+                                            while (true) {
+                                                val read = zip.read(dataBuffer)
+                                                if (read <= 0) break
+                                                totalBytes += read
+                                                if (totalBytes > 536870912L) error("Backup is larger than 512 MB")
+                                                output.write(dataBuffer, 0, read)
+                                            }
                                         }
+                                        if (!isCover) restoredNameMap[name] = destination.name
+                                        count++
                                     }
-                                    count++
                                 }
                             }
                             zip.closeEntry()
                         }
                     }
                 }
+                val restoredFavorites = restoredFavoriteNames.mapNotNull { restoredNameMap[it] }.toSet()
+                if (restoredFavorites.isNotEmpty()) {
+                    favorites = favorites + restoredFavorites
+                    prefs.edit().putStringSet("favorites", favorites).apply()
+                }
                 entries = loadEntries(folder)
-                notice = "Restored " + count + " file(s)"
+                notice = "Restored " + count + " file(s) • " + restoredFavorites.size + " favorite(s)"
             } catch (_: Exception) { notice = "Restore failed: invalid or oversized backup" }
         }
     }
