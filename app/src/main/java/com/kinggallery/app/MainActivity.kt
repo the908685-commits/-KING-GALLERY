@@ -263,7 +263,7 @@ fun KingGalleryApp() {
                         modifier = Modifier.weight(1f),
                         onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }
                     ) {
-                        Icon(Icons.Default.Unarchive, contentDescription = null)
+                        Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(5.dp))
                         Text("RESTORE BACKUP")
                     }
