@@ -206,6 +206,7 @@ fun KingGalleryApp() {
             var entryCount = 0
             var restoredFavoriteNames = emptySet<String>()
             val restoredNameMap = mutableMapOf<String, String>()
+            val restoredFiles = mutableListOf<File>()
             try {
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read backup")
                 input.use { raw ->
@@ -241,6 +242,7 @@ fun KingGalleryApp() {
                                         val destination = if (target.exists()) {
                                             File(destinationFolder, System.currentTimeMillis().toString() + "_" + name)
                                         } else target
+                                        restoredFiles.add(destination)
                                         destination.outputStream().buffered().use { output ->
                                             val dataBuffer = ByteArray(8192)
                                             while (true) {
@@ -267,7 +269,10 @@ fun KingGalleryApp() {
                 }
                 entries = loadEntries(folder)
                 notice = "Restored " + count + " file(s) • " + restoredFavorites.size + " favorite(s)"
-            } catch (_: Exception) { notice = "Restore failed: invalid or oversized backup" }
+            } catch (_: Exception) {
+                restoredFiles.forEach { it.delete() }
+                notice = "Restore failed: invalid or oversized backup • partial files removed"
+            }
         }
     }
     val visible = entries.filter {
