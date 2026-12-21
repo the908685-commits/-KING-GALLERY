@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,6 +54,9 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Forest = Color(0xFF071B16)
 private val Panel = Color(0xFF102A22)
@@ -93,6 +98,8 @@ fun KingGalleryApp() {
     var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinEditorTarget by remember { mutableStateOf<File?>(null) }
     var showNewSkinEditor by remember { mutableStateOf(false) }
+    var megaBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
 
     fun toggleFavorite(item: GalleryEntry) {
@@ -219,7 +226,60 @@ fun KingGalleryApp() {
                     StatCard("STORAGE", formatBytes(entries.sumOf { it.file.length() }), Modifier.weight(1f))
                     StatCard("SHOWING", visible.size.toString(), Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        enabled = !megaBusy,
+                        onClick = {
+                            scope.launch {
+                                megaBusy = true
+                                notice = "Preparing private gallery backup…"
+                                val backup = withContext(Dispatchers.IO) {
+                                    createGalleryBackupZip(folder, coversDir, context.cacheDir)
+                                }
+                                megaBusy = false
+                                if (backup != null) {
+                                    val uri = FileProvider.getUriForFile(context, context.packageName + ".provider", backup)
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/zip"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        clipData = android.content.ClipData.newUri(context.contentResolver, backup.name, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        setPackage("mega.privacy.android.app")
+                                    }
+                                    try {
+                                        context.startActivity(send)
+                                        notice = "Choose your MEGA folder and complete the upload in MEGA."
+                                    } catch (_: Exception) {
+                                        send.setPackage(null)
+                                        try {
+                                            context.startActivity(Intent.createChooser(send, "Back up KING GALLERY"))
+                                            notice = "Choose MEGA in the share menu, then complete the upload."
+                                        } catch (_: Exception) {
+                                            notice = "Could not open a sharing app."
+                                        }
+                                    }
+                                } else {
+                                    notice = "Could not create the backup ZIP."
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null)
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (megaBusy) "PREPARING…" else "BACKUP TO MEGA")
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null)
+                        Spacer(Modifier.width(5.dp))
+                        Text("RESTORE FROM CLOUD")
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Search names or file types…", color = Muted) },
@@ -455,6 +515,27 @@ private fun manifestDiagnostics(file: File): String {
         }
     } catch (_: Exception) { "" }
 }
+private fun createGalleryBackupZip(folder: File, coversDir: File, cacheDir: File): File? {
+    return try {
+        val backup = File(cacheDir, "KING-GALLERY-${System.currentTimeMillis()}.zip")
+        ZipOutputStream(backup.outputStream().buffered()).use { zip ->
+            folder.listFiles()?.filter { it.isFile }?.forEach { file ->
+                zip.putNextEntry(java.util.zip.ZipEntry("packs/" + file.name))
+                file.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            coversDir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                zip.putNextEntry(java.util.zip.ZipEntry("covers/" + file.name))
+                file.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+        if (backup.exists() && backup.length() > 0) backup else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
 private fun loadEntries(folder: File): List<GalleryEntry> =
     folder.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.map { GalleryEntry(it, categoryFor(it.name)) } ?: emptyList()
 
