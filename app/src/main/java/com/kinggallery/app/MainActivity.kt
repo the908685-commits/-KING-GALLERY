@@ -864,7 +864,7 @@ private fun syncDriveFolder(context: android.content.Context, treeUri: Uri, loca
                 downloaded++
             } catch (_: Exception) { temp.delete(); skipped++ }
         }
-        "Drive scan complete • Downloaded $downloaded • Skipped $skipped"$skipped"
+        "Drive scan complete • Downloaded $downloaded • Skipped $skipped"
     } catch (e: Exception) { "Drive sync failed: " + (e.message ?: "check folder permission") }
 }
 
