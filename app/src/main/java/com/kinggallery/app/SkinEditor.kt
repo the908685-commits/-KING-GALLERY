@@ -53,6 +53,21 @@ fun SkinEditorDialog(
         mutableStateOf(initialFile?.nameWithoutExtension?.plus("-edited") ?: "My-Custom-Skin")
     }
     var errorText by remember { mutableStateOf("") }
+    val undoStack = remember { androidx.compose.runtime.mutableStateListOf<Bitmap>() }
+    val redoStack = remember { androidx.compose.runtime.mutableStateListOf<Bitmap>() }
+
+    fun pushUndoSnapshot() {
+        undoStack.add(bitmap.copy(Bitmap.Config.ARGB_8888, true))
+        if (undoStack.size > 20) undoStack.removeAt(0).recycle()
+        redoStack.forEach { it.recycle() }
+        redoStack.clear()
+    }
+
+    fun restoreSnapshot(snapshot: Bitmap) {
+        android.graphics.Canvas(bitmap).drawBitmap(snapshot, 0f, 0f, null)
+        snapshot.recycle()
+        revision++
+    }
 
     fun paintAt(position: Offset, width: Float, height: Float) {
         if (width <= 0f || height <= 0f) return
@@ -83,7 +98,7 @@ fun SkinEditorDialog(
                             .background(Color(0xFF26352F))
                             .pointerInput(bitmap, eraseMode, selectedColor) {
                                 detectDragGestures(
-                                    onDragStart = { paintAt(it, size.width.toFloat(), size.height.toFloat()) },
+                                    onDragStart = { pushUndoSnapshot(); paintAt(it, size.width.toFloat(), size.height.toFloat()) },
                                     onDrag = { change, _ ->
                                         paintAt(change.position, size.width.toFloat(), size.height.toFloat())
                                     }
@@ -121,10 +136,19 @@ fun SkinEditorDialog(
                         ) {}
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     FilterChip(selected = !eraseMode, onClick = { eraseMode = false }, label = { Text("Pencil") })
                     FilterChip(selected = eraseMode, onClick = { eraseMode = true }, label = { Text("Eraser") })
+                    TextButton(enabled = undoStack.isNotEmpty(), onClick = {
+                        redoStack.add(bitmap.copy(Bitmap.Config.ARGB_8888, true))
+                        restoreSnapshot(undoStack.removeAt(undoStack.lastIndex))
+                    }) { Text("UNDO") }
+                    TextButton(enabled = redoStack.isNotEmpty(), onClick = {
+                        undoStack.add(bitmap.copy(Bitmap.Config.ARGB_8888, true))
+                        restoreSnapshot(redoStack.removeAt(redoStack.lastIndex))
+                    }) { Text("REDO") }
                     TextButton(onClick = {
+                        pushUndoSnapshot()
                         bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
                         revision++
                     }) { Text("CLEAR") }
