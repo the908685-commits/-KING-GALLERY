@@ -30,12 +30,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,9 +50,8 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import org.json.JSONObject
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.util.UUID
 
 private val Forest = Color(0xFF071B16)
 private val Panel = Color(0xFF102A22)
@@ -89,7 +84,7 @@ fun KingGalleryApp() {
     var favoritesOnly by remember { mutableStateOf(false) }
     var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
     var sortNewest by remember { mutableStateOf(true) }
-    var gridMode by remember { mutableStateOf(false) }
+    var gridMode by remember { mutableStateOf(true) }
     var detail by remember { mutableStateOf<GalleryEntry?>(null) }
     var renameTarget by remember { mutableStateOf<GalleryEntry?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -98,8 +93,7 @@ fun KingGalleryApp() {
     var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinEditorTarget by remember { mutableStateOf<File?>(null) }
     var showNewSkinEditor by remember { mutableStateOf(false) }
-    var megaBusy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var gridMode by remember { mutableStateOf(true) }
     val categories = listOf("All", "Add-ons", "World Templates", "Worlds", "Resource Packs", "Behavior Packs", "Skins", "Maps", "Textures", "Other")
 
     fun toggleFavorite(item: GalleryEntry) {
@@ -141,46 +135,82 @@ fun KingGalleryApp() {
         if (uri != null) {
             try {
                 val output = context.contentResolver.openOutputStream(uri) ?: error("Cannot write backup")
-                output.use { raw -> ZipOutputStream(raw).use { zip ->
-                    folder.listFiles()?.filter { it.isFile }?.forEach { file ->
-                        zip.putNextEntry(java.util.zip.ZipEntry(file.name))
-                        file.inputStream().use { it.copyTo(zip) }
+                output.use { raw ->
+                    ZipOutputStream(raw.buffered()).use { zip ->
+                        var fileCount = 0
+                        folder.listFiles()?.filter { it.isFile }?.forEach { file ->
+                            zip.putNextEntry(java.util.zip.ZipEntry("packs/" + file.name))
+                            file.inputStream().buffered().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                            fileCount++
+                        }
+                        coversDir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                            zip.putNextEntry(java.util.zip.ZipEntry("covers/" + file.name))
+                            file.inputStream().buffered().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                            fileCount++
+                        }
+                        val favs = JSONArray().apply { favorites.sorted().forEach { put(it) } }
+                        val metadata = JSONObject()
+                            .put("app", "KING GALLERY")
+                            .put("format_version", 1)
+                            .put("created_at", System.currentTimeMillis())
+                            .put("file_count", fileCount)
+                            .put("favorites", favs)
+                        zip.putNextEntry(java.util.zip.ZipEntry("metadata/backup.json"))
+                        zip.write(metadata.toString(2).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                     }
-                    coversDir.listFiles()?.filter { it.isFile }?.forEach { file ->
-                        zip.putNextEntry(java.util.zip.ZipEntry("covers/" + file.name))
-                        file.inputStream().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                    }
-                } }
-                notice = "Backup created"
+                }
+                notice = "Backup exported successfully"
             } catch (_: Exception) { notice = "Backup failed" }
         }
     }
     val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             var count = 0
+            var totalBytes = 0L
+            var entryCount = 0
             try {
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read backup")
-                input.use { raw -> ZipInputStream(raw).use { zip ->
-                    while (true) {
-                        val entry = zip.nextEntry ?: break
-                        val name = entry.name.substringAfterLast("/")
-                        val destinationFolder = if (entry.name.startsWith("covers/")) coversDir else folder
-                        if (!entry.isDirectory && name.isNotBlank() && name != "." && name != ".." && !name.startsWith(".")) {
-                            val target = File(destinationFolder, name)
-                            if (target.canonicalFile.parentFile == destinationFolder.canonicalFile) {
-                                val destination = if (target.exists()) File(folder, System.currentTimeMillis().toString() + "_" + name) else target
-                                destination.outputStream().use { zip.copyTo(it) }
-                                count++
+                input.use { raw ->
+                    ZipInputStream(raw.buffered()).use { zip ->
+                        while (true) {
+                            val entry = zip.nextEntry ?: break
+                            entryCount++
+                            if (entryCount > 5000) error("Backup contains too many files")
+                            val isCover = entry.name.startsWith("covers/")
+                            val isPack = entry.name.startsWith("packs/") || (!entry.name.contains("/") && !entry.name.startsWith("metadata/"))
+                            val name = entry.name.substringAfterLast("/")
+                            val allowed = if (isCover) name.endsWith(".cover") else isAllowedGalleryFile(name)
+                            if (!entry.isDirectory && name.isNotBlank() && name != "." && name != ".." &&
+                                !name.startsWith(".") && (isCover || isPack) && allowed) {
+                                val destinationFolder = if (isCover) coversDir else folder
+                                val target = File(destinationFolder, name)
+                                if (target.canonicalFile.parentFile == destinationFolder.canonicalFile) {
+                                    val destination = if (target.exists()) {
+                                        File(destinationFolder, System.currentTimeMillis().toString() + "_" + name)
+                                    } else target
+                                    destination.outputStream().buffered().use { output ->
+                                        val buffer = ByteArray(8192)
+                                        while (true) {
+                                            val read = zip.read(buffer)
+                                            if (read <= 0) break
+                                            totalBytes += read
+                                            if (totalBytes > 536870912L) error("Backup is larger than 512 MB")
+                                            output.write(buffer, 0, read)
+                                        }
+                                    }
+                                    count++
+                                }
                             }
+                            zip.closeEntry()
                         }
-                        zip.closeEntry()
                     }
-                } }
+                }
                 entries = loadEntries(folder)
                 notice = "Restored " + count + " file(s)"
-            } catch (_: Exception) { notice = "Restore failed: invalid ZIP" }
+            } catch (_: Exception) { notice = "Restore failed: invalid or oversized backup" }
         }
     }
     val visible = entries.filter {
@@ -199,12 +229,6 @@ fun KingGalleryApp() {
                         Text("MINECRAFT BEDROCK LIBRARY • OFFLINE", style = MaterialTheme.typography.labelSmall, color = Muted)
                     } },
                     actions = {
-                        IconButton(onClick = { backupPicker.launch("KING-GALLERY-backup.zip") }) {
-                            Icon(Icons.Default.Archive, "Backup", tint = Emerald)
-                        }
-                        IconButton(onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) {
-                            Icon(Icons.Default.Unarchive, "Restore", tint = Emerald)
-                        }
                         IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
                             Icon(if (favoritesOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Favorites only", tint = Emerald)
                         }
@@ -230,53 +254,19 @@ fun KingGalleryApp() {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         modifier = Modifier.weight(1f),
-                        enabled = !megaBusy,
-                        onClick = {
-                            scope.launch {
-                                megaBusy = true
-                                notice = "Preparing private gallery backup…"
-                                val backup = withContext(Dispatchers.IO) {
-                                    createGalleryBackupZip(folder, coversDir, context.cacheDir)
-                                }
-                                megaBusy = false
-                                if (backup != null) {
-                                    val uri = FileProvider.getUriForFile(context, context.packageName + ".provider", backup)
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/zip"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        clipData = android.content.ClipData.newUri(context.contentResolver, backup.name, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        setPackage("mega.privacy.android.app")
-                                    }
-                                    try {
-                                        context.startActivity(send)
-                                        notice = "Choose your MEGA folder and complete the upload in MEGA."
-                                    } catch (_: Exception) {
-                                        send.setPackage(null)
-                                        try {
-                                            context.startActivity(Intent.createChooser(send, "Back up KING GALLERY"))
-                                            notice = "Choose MEGA in the share menu, then complete the upload."
-                                        } catch (_: Exception) {
-                                            notice = "Could not open a sharing app."
-                                        }
-                                    }
-                                } else {
-                                    notice = "Could not create the backup ZIP."
-                                }
-                            }
-                        }
+                        onClick = { backupPicker.launch("KING-GALLERY-backup.zip") }
                     ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null)
+                        Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(5.dp))
-                        Text(if (megaBusy) "PREPARING…" else "BACKUP TO MEGA")
+                        Text("EXPORT BACKUP")
                     }
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
                         onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }
                     ) {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null)
+                        Icon(Icons.Default.Unarchive, contentDescription = null)
                         Spacer(Modifier.width(5.dp))
-                        Text("RESTORE FROM CLOUD")
+                        Text("RESTORE BACKUP")
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -350,11 +340,22 @@ fun KingGalleryApp() {
                         }
                         if (thumb == null) Text("No embedded preview image found. You can still open the content in Minecraft.", color = Muted, style = MaterialTheme.typography.bodySmall)
                         if (item.file.extension.equals("png", true)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("CUSTOM COVER") }
-                                TextButton(onClick = { skinViewer = item }) { Text("3D SKIN VIEW") }
-                                TextButton(onClick = { skinEditorTarget = item.file; detail = null }) { Text("EDIT SKIN") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("COVER") }
+                                TextButton(onClick = { skinViewer = item }) { Text("3D VIEW") }
+                                TextButton(onClick = { skinEditorTarget = item.file; detail = null }) { Text("EDIT") }
                             }
+                            TextButton(onClick = {
+                                val pack = createSkinPack(item.file, folder)
+                                if (pack != null) {
+                                    entries = loadEntries(folder)
+                                    notice = "Skin pack created: " + pack.name
+                                    detail = null
+                                    openInMinecraft(context, pack) { notice = it }
+                                } else {
+                                    notice = "Could not create skin pack. Use a valid 64×64 PNG skin."
+                                }
+                            }) { Text("CREATE MINECRAFT SKIN PACK") }
                         } else {
                             TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("SET CUSTOM COVER") }
                         }
@@ -515,35 +516,72 @@ private fun manifestDiagnostics(file: File): String {
         }
     } catch (_: Exception) { "" }
 }
-private fun createGalleryBackupZip(folder: File, coversDir: File, cacheDir: File): File? {
+private fun createSkinPack(skinFile: File, outputFolder: File): File? {
     return try {
-        val backup = File(cacheDir, "KING-GALLERY-${System.currentTimeMillis()}.zip")
-        ZipOutputStream(backup.outputStream().buffered()).use { zip ->
-            folder.listFiles()?.filter { it.isFile }?.forEach { file ->
-                zip.putNextEntry(java.util.zip.ZipEntry("packs/" + file.name))
-                file.inputStream().buffered().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-            coversDir.listFiles()?.filter { it.isFile }?.forEach { file ->
-                zip.putNextEntry(java.util.zip.ZipEntry("covers/" + file.name))
-                file.inputStream().buffered().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(skinFile.absolutePath, bounds)
+        if (bounds.outWidth != 64 || bounds.outHeight != 64) return null
+        val baseName = skinFile.nameWithoutExtension.replace(Regex("[^A-Za-z0-9_]"), "_").ifBlank { "CustomSkin" }
+        var output = File(outputFolder, baseName + "-SkinPack.mcpack")
+        var suffix = 2
+        while (output.exists()) {
+            output = File(outputFolder, baseName + "-SkinPack-" + suffix + ".mcpack")
+            suffix++
         }
-        if (backup.exists() && backup.length() > 0) backup else null
-    } catch (_: Exception) {
-        null
-    }
+        val headerUuid = UUID.randomUUID().toString()
+        val moduleUuid = UUID.randomUUID().toString()
+        val packName = "KING_GALLERY_" + baseName
+        val manifest = JSONObject()
+            .put("format_version", 2)
+            .put("header", JSONObject()
+                .put("name", "KING GALLERY - " + baseName)
+                .put("description", "Custom skin pack created with KING GALLERY")
+                .put("uuid", headerUuid)
+                .put("version", JSONArray().put(1).put(0).put(0))
+                .put("min_engine_version", JSONArray().put(1).put(20).put(0)))
+            .put("modules", JSONArray().put(
+                JSONObject()
+                    .put("type", "skin_pack")
+                    .put("uuid", moduleUuid)
+                    .put("version", JSONArray().put(1).put(0).put(0))
+            ))
+        val skinManifest = JSONObject()
+            .put("serialize_name", packName)
+            .put("localization_name", packName)
+            .put("skins", JSONArray().put(
+                JSONObject()
+                    .put("localization_name", baseName)
+                    .put("geometry", "geometry.humanoid.custom")
+                    .put("texture", skinFile.name)
+                    .put("type", "free")
+            ))
+        ZipOutputStream(output.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+            zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("skins.json"))
+            zip.write(skinManifest.toString(2).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry(skinFile.name))
+            skinFile.inputStream().buffered().use { it.copyTo(zip) }
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("texts/en_US.lang"))
+            zip.write(("skinpack." + packName + "=" + baseName + "\n" +
+                "skin." + packName + "." + baseName + "=" + baseName + "\n").toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        output
+    } catch (_: Exception) { null }
 }
 
 private fun loadEntries(folder: File): List<GalleryEntry> =
-    folder.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.map { GalleryEntry(it, categoryFor(it.name)) } ?: emptyList()
+    folder.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.map { GalleryEntry(it, categoryFor(it)) } ?: emptyList()
 
-private fun categoryFor(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+private fun categoryFor(file: File): String = when (file.extension.lowercase(Locale.ROOT)) {
     "mcaddon" -> "Add-ons"
     "mcworld" -> "Worlds"
     "mctemplate" -> "World Templates"
-    "mcpack" -> "Resource Packs"
+    "mcpack" -> detectPackCategory(file)
     "png" -> "Skins"
     "jpg", "jpeg", "webp" -> "Screenshots"
     "zip" -> "Other"
@@ -551,6 +589,29 @@ private fun categoryFor(name: String): String = when (name.substringAfterLast('.
     "mcmeta" -> "Other"
     else -> "Other"
 }
+
+private fun detectPackCategory(file: File): String {
+    return try {
+        ZipFile(file).use { zip ->
+            val manifest = zip.entries().asSequence().firstOrNull {
+                !it.isDirectory && it.name.substringAfterLast("/") == "manifest.json"
+            } ?: return "Resource Packs"
+            val json = zip.getInputStream(manifest).bufferedReader().use { JSONObject(it.readText()) }
+            val modules = json.optJSONArray("modules") ?: return "Resource Packs"
+            val types = (0 until modules.length()).mapNotNull { modules.optJSONObject(it)?.optString("type") }
+            when {
+                "skin_pack" in types -> "Skins"
+                "data" in types -> "Behavior Packs"
+                "resources" in types -> "Resource Packs"
+                else -> "Resource Packs"
+            }
+        }
+    } catch (_: Exception) { "Resource Packs" }
+}
+
+private fun isAllowedGalleryFile(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase(Locale.ROOT) in
+        setOf("mcaddon", "mcpack", "mcworld", "mctemplate", "png", "jpg", "jpeg", "webp", "mcstructure", "mcmeta", "zip")
 
 private fun queryDisplayName(context: android.content.Context, uri: Uri): String? {
     context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
