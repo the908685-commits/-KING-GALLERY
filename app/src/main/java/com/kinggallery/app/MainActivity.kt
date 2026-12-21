@@ -99,6 +99,10 @@ fun KingGalleryApp() {
     var skinEditorTarget by remember { mutableStateOf<File?>(null) }
     var showNewSkinEditor by remember { mutableStateOf(false) }
     var driveTreeUri by remember { mutableStateOf(prefs.getString("drive_tree_uri", null)?.let(Uri::parse)) }
+    var showDriveUpload by remember { mutableStateOf(false) }
+    var uploadTarget by remember { mutableStateOf<GalleryEntry?>(null) }
+    var uploadTitle by remember { mutableStateOf("") }
+    var uploadDescription by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val driveFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) try {
@@ -352,16 +356,21 @@ fun KingGalleryApp() {
                     Button(modifier = Modifier.weight(1f), enabled = driveTreeUri != null, onClick = {
                         val tree = driveTreeUri
                         if (tree != null) scope.launch {
-                            notice = "Syncing Drive folder…"
+                            notice = "Scanning Drive folder…"
                             val result = withContext(Dispatchers.IO) { syncDriveFolder(context, tree, folder) }
                             entries = loadEntries(folder)
                             notice = result
                         }
-                    }) { Text("SYNC DRIVE") }
+                    }) { Text("SCAN DRIVE") }
                 }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = driveTreeUri != null && entries.any { isAllowedGalleryFile(it.file.name) },
+                    onClick = { uploadTarget = null; uploadTitle = ""; uploadDescription = ""; showDriveUpload = true }
+                ) { Text("UPLOAD WITH OPTIONAL DETAILS") }
                 Text(
-                    if (driveTreeUri == null) "Select your private KING GALLERY folder in Google Drive and grant access."
-                    else "Connected folder • Sync downloads supported files and uploads missing local files.",
+                    if (driveTreeUri == null) "Select a folder in the Android file picker. If Google Drive is installed, choose its folder provider."
+                    else "Scan downloads supported files. Upload is manual: choose a pack, optionally add a title and description, then confirm.",
                     color = Muted, style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(10.dp))
@@ -412,6 +421,60 @@ fun KingGalleryApp() {
                     }
                 }
             }
+        }
+
+        if (showDriveUpload) {
+            val uploadable = entries.filter { isAllowedGalleryFile(it.file.name) }
+            AlertDialog(
+                onDismissRequest = { showDriveUpload = false; uploadTarget = null },
+                title = { Text("UPLOAD TO DRIVE", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.heightIn(max = 430.dp)) {
+                        Text("Choose one add-on, world, or image to upload.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        LazyColumn(modifier = Modifier.heightIn(max = 170.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items(uploadable, key = { it.file.absolutePath }) { item ->
+                                Surface(
+                                    color = if (uploadTarget?.file == item.file) Panel else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        uploadTarget = item
+                                        uploadTitle = item.title
+                                        uploadDescription = ""
+                                    }
+                                ) {
+                                    Text(item.file.name, modifier = Modifier.padding(10.dp), color = if (uploadTarget?.file == item.file) Emerald else MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+                        if (uploadTarget != null) {
+                            OutlinedTextField(value = uploadTitle, onValueChange = { uploadTitle = it }, label = { Text("Title (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = uploadDescription, onValueChange = { uploadDescription = it }, label = { Text("Description (optional)") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = uploadTarget != null && driveTreeUri != null, onClick = {
+                        val target = uploadTarget
+                        val tree = driveTreeUri
+                        if (target != null && tree != null) {
+                            showDriveUpload = false
+                            notice = "Uploading " + target.file.name + "…"
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    uploadDriveFile(context, tree, target.file, uploadTitle.trim(), uploadDescription.trim())
+                                }
+                                notice = result
+                            }
+                        }
+                    }) { Text("UPLOAD") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = { uploadTitle = ""; uploadDescription = "" }) { Text("SKIP DETAILS") }
+                        TextButton(onClick = { showDriveUpload = false; uploadTarget = null }) { Text("CANCEL") }
+                    }
+                }
+            )
         }
 
         detail?.let { item ->
@@ -758,7 +821,6 @@ private fun syncDriveFolder(context: android.content.Context, treeUri: Uri, loca
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: error("Drive folder unavailable")
         if (!root.isDirectory || !root.canRead()) error("Folder permission missing")
         var downloaded = 0
-        var uploaded = 0
         var skipped = 0
         var totalBytes = 0L
         val remoteFiles = mutableListOf<DocumentFile>()
@@ -770,7 +832,6 @@ private fun syncDriveFolder(context: android.content.Context, treeUri: Uri, loca
             }
         }
         collect(root, 0)
-        val knownNames = remoteFiles.mapNotNull { it.name }.toMutableSet()
         for (remote in remoteFiles) {
             val name = remote.name.orEmpty().substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
             if (name.isBlank() || !isAllowedGalleryFile(name)) { skipped++; continue }
@@ -803,19 +864,39 @@ private fun syncDriveFolder(context: android.content.Context, treeUri: Uri, loca
                 downloaded++
             } catch (_: Exception) { temp.delete(); skipped++ }
         }
-        localFolder.listFiles()?.filter { it.isFile && isAllowedGalleryFile(it.name) }?.forEach { local ->
-            if (local.name in knownNames || uploaded + downloaded + skipped >= 1000) return@forEach
-            try {
-                val mime = if (local.extension.equals("png", true)) "image/png" else "application/octet-stream"
-                val created = root.createFile(mime, local.name) ?: error("Cannot create Drive file")
-                val output = context.contentResolver.openOutputStream(created.uri) ?: error("Cannot write Drive file")
-                output.use { sink -> local.inputStream().buffered().use { it.copyTo(sink) } }
-                knownNames.add(local.name)
-                uploaded++
-            } catch (_: Exception) { skipped++ }
-        }
-        "Drive sync complete • Downloaded $downloaded • Uploaded $uploaded • Skipped $skipped"
+        "Drive scan complete • Downloaded $downloaded • Skipped $skipped"$skipped"
     } catch (e: Exception) { "Drive sync failed: " + (e.message ?: "check folder permission") }
+}
+
+private fun uploadDriveFile(context: android.content.Context, treeUri: Uri, file: File, title: String, description: String): String {
+    var created: DocumentFile? = null
+    var metadata: DocumentFile? = null
+    return try {
+        if (!file.isFile || !isAllowedGalleryFile(file.name)) error("Unsupported file")
+        if (file.length() > 536870912L) error("File exceeds 512 MB limit")
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: error("Drive folder unavailable")
+        if (!root.isDirectory || !root.canWrite()) error("Folder write permission missing")
+        if (root.findFile(file.name) != null) error("A file with this name already exists in the folder")
+        val mime = if (file.extension.equals("png", true)) "image/png" else "application/octet-stream"
+        created = root.createFile(mime, file.name) ?: error("Cannot create destination file")
+        val output = context.contentResolver.openOutputStream(created!!.uri) ?: error("Cannot write destination file")
+        output.use { sink -> file.inputStream().buffered().use { source -> source.copyTo(sink) } }
+        val info = JSONObject()
+            .put("file_name", file.name)
+            .put("title", title)
+            .put("description", description)
+            .put("uploaded_at", System.currentTimeMillis())
+            .put("app", "KING GALLERY")
+        metadata = root.createFile("application/json", file.name + ".kinggallery.json")
+        if (metadata != null) {
+            context.contentResolver.openOutputStream(metadata!!.uri)?.use { it.write(info.toString(2).toByteArray(Charsets.UTF_8)) }
+        }
+        "Uploaded " + file.name + if (title.isNotBlank() || description.isNotBlank()) " with details" else " (no details)"
+    } catch (e: Exception) {
+        try { metadata?.delete() } catch (_: Exception) {}
+        try { created?.delete() } catch (_: Exception) {}
+        "Upload failed: " + (e.message ?: "check folder permission")
+    }
 }
 
 private fun formatBytes(bytes: Long): String = when {
