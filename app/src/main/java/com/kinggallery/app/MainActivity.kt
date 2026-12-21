@@ -89,6 +89,7 @@ fun KingGalleryApp() {
     var renameTarget by remember { mutableStateOf<GalleryEntry?>(null) }
     var renameText by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
+    var previewRevision by remember { mutableIntStateOf(0) }
     var coverTarget by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinViewer by remember { mutableStateOf<GalleryEntry?>(null) }
     var skinEditorTarget by remember { mutableStateOf<File?>(null) }
@@ -156,6 +157,7 @@ fun KingGalleryApp() {
                 val destination = File(coversDir, target.file.name.hashCode().toString() + ".cover")
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read image")
                 input.use { source -> destination.outputStream().use { output -> source.copyTo(output) } }
+                previewRevision++
                 notice = "Custom cover saved"
             } catch (_: Exception) { notice = "Could not save custom cover" }
         }
@@ -353,7 +355,7 @@ fun KingGalleryApp() {
                     }
                 } else {
                     val drawCard: @Composable (GalleryEntry) -> Unit = { item ->
-                        GalleryCard(item, context.cacheDir, item.file.name in favorites,
+                        GalleryCard(item, context.cacheDir, item.file.name in favorites, previewRevision,
                             onDetails = { detail = item },
                             onOpen = { openInMinecraft(context, item.file) { notice = it } },
                             onFavorite = { toggleFavorite(item) },
@@ -397,6 +399,8 @@ fun KingGalleryApp() {
                         if (item.file.extension.equals("png", true)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("COVER") }
+                                val coverFile = File(coversDir, item.file.name.hashCode().toString() + ".cover")
+                                if (coverFile.exists()) TextButton(onClick = { coverFile.delete(); previewRevision++; notice = "Custom cover removed" }) { Text("REMOVE COVER") }
                                 TextButton(onClick = { skinViewer = item }) { Text("3D VIEW") }
                                 TextButton(onClick = { skinEditorTarget = item.file; detail = null }) { Text("EDIT") }
                             }
@@ -413,6 +417,8 @@ fun KingGalleryApp() {
                             }) { Text("CREATE MINECRAFT SKIN PACK") }
                         } else {
                             TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("SET CUSTOM COVER") }
+                            val coverFile = File(coversDir, item.file.name.hashCode().toString() + ".cover")
+                            if (coverFile.exists()) TextButton(onClick = { coverFile.delete(); previewRevision++; notice = "Custom cover removed" }) { Text("REMOVE COVER") }
                         }
                     }
                 },
@@ -494,10 +500,10 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 
 @Composable
 private fun GalleryCard(
-    item: GalleryEntry, cacheDir: File, favorite: Boolean,
+    item: GalleryEntry, cacheDir: File, favorite: Boolean, previewRevision: Int,
     onDetails: () -> Unit, onOpen: () -> Unit, onFavorite: () -> Unit, onRename: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit
 ) {
-    val thumbnail = remember(item.file.absolutePath, item.file.lastModified()) { thumbnailFor(item.file, cacheDir) }
+    val thumbnail = remember(item.file.absolutePath, item.file.lastModified(), previewRevision) { thumbnailFor(item.file, cacheDir) }
     val bitmap = remember(thumbnail?.absolutePath, thumbnail?.lastModified()) { thumbnail?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(11.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
