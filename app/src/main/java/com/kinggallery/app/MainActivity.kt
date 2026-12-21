@@ -292,7 +292,8 @@ fun KingGalleryApp() {
                         if (item.file.extension.equals("png", true)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("CUSTOM COVER") }
-                                TextButton(onClick = { skinViewer = item }) { Text("3D SKIN VIEW") }\n                                TextButton(onClick = { skinEditorTarget = item.file; detail = null }) { Text("EDIT SKIN") }
+                                TextButton(onClick = { skinViewer = item }) { Text("3D SKIN VIEW") }
+                                TextButton(onClick = { skinEditorTarget = item.file; detail = null }) { Text("EDIT SKIN") }
                             }
                         } else {
                             TextButton(onClick = { coverTarget = item; coverPicker.launch(arrayOf("image/*")) }) { Text("SET CUSTOM COVER") }
