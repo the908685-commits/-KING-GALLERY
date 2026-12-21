@@ -103,18 +103,50 @@ fun KingGalleryApp() {
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         var imported = 0
+        var skipped = 0
+        var importedBytes = 0L
+        val maxFileBytes = 536870912L
+        val maxBatchBytes = 1073741824L
         uris.forEach { uri ->
+            var temporary: File? = null
             try {
-                val name = queryDisplayName(context, uri) ?: "Minecraft-${System.currentTimeMillis()}.mcpack"
-                val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_")
-                val dest = File(folder, safeName).let { if (it.exists()) File(folder, "${System.currentTimeMillis()}_$safeName") else it }
+                val displayName = queryDisplayName(context, uri).orEmpty()
+                val safeName = displayName.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_").trim()
+                if (safeName.isBlank() || !isAllowedGalleryFile(safeName)) error("Unsupported file type")
+                val base = File(folder, safeName)
+                var destination = base
+                var suffix = 2
+                while (destination.exists()) {
+                    destination = File(folder, base.nameWithoutExtension + " (" + suffix + ")." + base.extension)
+                    suffix++
+                }
+                temporary = File(folder, ".import-" + UUID.randomUUID().toString() + ".part")
                 val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read selected file")
-                input.use { source -> dest.outputStream().use { output -> source.copyTo(output) } }
+                var copied = 0L
+                input.use { source ->
+                    temporary!!.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(32768)
+                        while (true) {
+                            val read = source.read(buffer)
+                            if (read < 0) break
+                            copied += read
+                            if (copied > maxFileBytes) error("File exceeds 512 MB limit")
+                            if (importedBytes + copied > maxBatchBytes) error("Selection exceeds 1 GB import limit")
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (copied == 0L) error("Empty file")
+                if (!temporary!!.renameTo(destination)) error("Could not save imported file")
+                importedBytes += copied
                 imported++
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                temporary?.delete()
+                skipped++
+            }
         }
         entries = loadEntries(folder)
-        notice = if (imported > 0) "Imported $imported file(s)" else "No files imported"
+        notice = "Imported " + imported + " • Skipped " + skipped + " • " + formatBytes(importedBytes)
     }
 
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
